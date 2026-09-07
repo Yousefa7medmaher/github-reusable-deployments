@@ -251,13 +251,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+          {
+            printf 'FQDN=%q\n' '${{ inputs.fqdn }}'
+            printf 'PROXY_TARGET=%q\n' '${{ steps.nginx_host.outputs.proxy_target }}'
+            printf 'HEALTH_CHECK_PATH=%q\n' '${{ inputs.health_check_path }}'
+            printf 'ACTION=enable\n'
+            cat tooling/scripts/nginx-vhost.sh
+          } | ssh -p "${{ steps.nginx_host.outputs.port }}" \
             "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
-            "FQDN='${{ inputs.fqdn }}' \
-             PROXY_TARGET='${{ steps.nginx_host.outputs.proxy_target }}' \
-             HEALTH_CHECK_PATH='${{ inputs.health_check_path }}' \
-             ACTION='enable' \
-             sudo -E bash -s" < tooling/scripts/nginx-vhost.sh
+            "sudo bash -s"
 
       # ---------------------------------------------------------------
       # 4. Verify from the outside
