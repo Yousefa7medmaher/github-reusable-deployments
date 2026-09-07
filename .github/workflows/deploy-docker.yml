@@ -1,0 +1,278 @@
+name: Reusable - Deploy Docker Container
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Deployment environment name, also used as the GitHub Environment for approval gates"
+        required: true
+        type: string
+      container_name:
+        description: "Name to give the running container, e.g. mdticketing-webapp-testing"
+        required: true
+        type: string
+      image:
+        description: "Full image ref to deploy, e.g. registry.example.com/org/app:1.2.3"
+        required: true
+        type: string
+      container_port:
+        description: "Port the app listens on inside the container"
+        required: true
+        type: string
+      host_port:
+        description: "Port on 127.0.0.1 of the docker host to bind the container to"
+        required: true
+        type: string
+      fqdn:
+        description: "Public hostname, e.g. mdticketing-webapp-testing.mobidevlabs.tech"
+        required: true
+        type: string
+      health_check_path:
+        description: "Path used for both local container and public health checks"
+        required: false
+        type: string
+        default: "/healthz"
+      restart_policy:
+        required: false
+        type: string
+        default: "unless-stopped"
+      docker_network:
+        required: false
+        type: string
+        default: ""
+      extra_docker_args:
+        description: "Extra `docker run` flags, e.g. '-v /data/app:/data'"
+        required: false
+        type: string
+        default: ""
+
+      deploy_ssh_host:
+        required: true
+        type: string
+      deploy_ssh_user:
+        required: true
+        type: string
+      deploy_ssh_port:
+        required: false
+        type: string
+        default: "22"
+
+      use_ssh_tunnel:
+        description: "true if nginx runs on a different host than the container and needs an SSH tunnel"
+        required: false
+        type: boolean
+        default: false
+      nginx_ssh_host:
+        description: "Host that runs nginx. Defaults to deploy_ssh_host when use_ssh_tunnel is false."
+        required: false
+        type: string
+        default: ""
+      nginx_ssh_user:
+        required: false
+        type: string
+        default: ""
+      nginx_ssh_port:
+        required: false
+        type: string
+        default: "22"
+      tunnel_local_port:
+        description: "Port on the nginx host that nginx will proxy to (only used when use_ssh_tunnel is true)"
+        required: false
+        type: string
+        default: ""
+      tunnel_user:
+        description: "System user the autossh systemd unit runs as on the nginx host"
+        required: false
+        type: string
+        default: "tunnel"
+
+      tooling_repository:
+        description: "Repo that hosts these reusable workflows/scripts (org/repo)"
+        required: true
+        type: string
+      tooling_ref:
+        description: "Ref/tag of the tooling repo to check out (pin this in production!)"
+        required: false
+        type: string
+        default: "main"
+      runner:
+        required: false
+        type: string
+        default: "ubuntu-latest"
+
+    secrets:
+      deploy_ssh_private_key:
+        required: true
+      nginx_ssh_private_key:
+        description: "Only required when use_ssh_tunnel is true and nginx lives on a separate host"
+        required: false
+      app_env_file:
+        description: "Optional full contents of a runtime .env file for the container (kept out of image/logs)"
+        required: false
+
+    outputs:
+      public_url:
+        value: ${{ jobs.deploy.outputs.public_url }}
+
+jobs:
+  deploy:
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.container_name }}
+      cancel-in-progress: false
+    outputs:
+      public_url: https://${{ inputs.fqdn }}
+    steps:
+      - name: Checkout deploy tooling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tooling_repository }}
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Resolve nginx host (default to deploy host)
+        id: nginx_host
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.use_ssh_tunnel }}" = "true" ]; then
+            echo "host=${{ inputs.nginx_ssh_host }}" >> "$GITHUB_OUTPUT"
+            echo "user=${{ inputs.nginx_ssh_user }}" >> "$GITHUB_OUTPUT"
+            echo "port=${{ inputs.nginx_ssh_port }}" >> "$GITHUB_OUTPUT"
+            echo "proxy_target=127.0.0.1:${{ inputs.tunnel_local_port }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "host=${{ inputs.deploy_ssh_host }}" >> "$GITHUB_OUTPUT"
+            echo "user=${{ inputs.deploy_ssh_user }}" >> "$GITHUB_OUTPUT"
+            echo "port=${{ inputs.deploy_ssh_port }}" >> "$GITHUB_OUTPUT"
+            echo "proxy_target=127.0.0.1:${{ inputs.host_port }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---------------------------------------------------------------
+      # 1. Deploy the container on the docker host
+      # ---------------------------------------------------------------
+      - name: Setup SSH (docker host)
+        uses: ./tooling/.github/actions/setup-ssh
+        with:
+          ssh-private-key: ${{ secrets.deploy_ssh_private_key }}
+          host: ${{ inputs.deploy_ssh_host }}
+          port: ${{ inputs.deploy_ssh_port }}
+
+      - name: Ship runtime env file (optional)
+        if: ${{ secrets.app_env_file != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ inputs.deploy_ssh_port }}" "${{ inputs.deploy_ssh_user }}@${{ inputs.deploy_ssh_host }}" \
+            "mkdir -p /opt/app-env"
+          printf '%s' "${{ secrets.app_env_file }}" | \
+            ssh -p "${{ inputs.deploy_ssh_port }}" "${{ inputs.deploy_ssh_user }}@${{ inputs.deploy_ssh_host }}" \
+            "umask 077 && cat > /opt/app-env/${{ inputs.container_name }}.env"
+
+      - name: Run deploy.sh on docker host
+        shell: bash
+        run: |
+          set -euo pipefail
+          ENV_FILE_ARG=""
+          if [ -n "${{ secrets.app_env_file }}" ]; then
+            ENV_FILE_ARG="ENV_FILE=/opt/app-env/${{ inputs.container_name }}.env"
+          fi
+
+          ssh -p "${{ inputs.deploy_ssh_port }}" "${{ inputs.deploy_ssh_user }}@${{ inputs.deploy_ssh_host }}" \
+            "CONTAINER_NAME='${{ inputs.container_name }}' \
+             IMAGE='${{ inputs.image }}' \
+             HOST_PORT='${{ inputs.host_port }}' \
+             CONTAINER_PORT='${{ inputs.container_port }}' \
+             HEALTH_CHECK_PATH='${{ inputs.health_check_path }}' \
+             RESTART_POLICY='${{ inputs.restart_policy }}' \
+             DOCKER_NETWORK='${{ inputs.docker_network }}' \
+             EXTRA_DOCKER_ARGS='${{ inputs.extra_docker_args }}' \
+             $ENV_FILE_ARG \
+             bash -s" < tooling/scripts/deploy.sh
+
+      # ---------------------------------------------------------------
+      # 2. Ensure the SSH tunnel exists (only if nginx is on another host)
+      # ---------------------------------------------------------------
+      - name: Setup SSH (nginx host)
+        if: ${{ inputs.use_ssh_tunnel }}
+        uses: ./tooling/.github/actions/setup-ssh
+        with:
+          ssh-private-key: ${{ secrets.nginx_ssh_private_key }}
+          host: ${{ steps.nginx_host.outputs.host }}
+          port: ${{ steps.nginx_host.outputs.port }}
+
+      - name: Stage tunnel unit template
+        if: ${{ inputs.use_ssh_tunnel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+            "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
+            "cat > /tmp/autossh-tunnel.service.template" < tooling/templates/autossh-tunnel.service.template
+
+      - name: Ensure tunnel is up
+        if: ${{ inputs.use_ssh_tunnel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+            "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
+            "TUNNEL_NAME='${{ inputs.container_name }}' \
+             LOCAL_PORT='${{ inputs.tunnel_local_port }}' \
+             REMOTE_PORT='${{ inputs.host_port }}' \
+             REMOTE_HOST='${{ inputs.deploy_ssh_host }}' \
+             REMOTE_USER='${{ inputs.deploy_ssh_user }}' \
+             REMOTE_SSH_PORT='${{ inputs.deploy_ssh_port }}' \
+             TUNNEL_USER='${{ inputs.tunnel_user }}' \
+             bash -s" < tooling/scripts/ensure-tunnel.sh
+
+      # ---------------------------------------------------------------
+      # 3. Configure nginx to route the domain to the container
+      # ---------------------------------------------------------------
+      - name: Setup SSH (nginx host, no tunnel case)
+        if: ${{ !inputs.use_ssh_tunnel }}
+        uses: ./tooling/.github/actions/setup-ssh
+        with:
+          ssh-private-key: ${{ secrets.deploy_ssh_private_key }}
+          host: ${{ steps.nginx_host.outputs.host }}
+          port: ${{ steps.nginx_host.outputs.port }}
+
+      - name: Stage nginx vhost template
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+            "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
+            "cat > /tmp/nginx-vhost.conf.template" < tooling/templates/nginx-vhost.conf.template
+
+      - name: Render and reload nginx vhost
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+            "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
+            "FQDN='${{ inputs.fqdn }}' \
+             PROXY_TARGET='${{ steps.nginx_host.outputs.proxy_target }}' \
+             HEALTH_CHECK_PATH='${{ inputs.health_check_path }}' \
+             ACTION='enable' \
+             sudo -E bash -s" < tooling/scripts/nginx-vhost.sh
+
+      # ---------------------------------------------------------------
+      # 4. Verify from the outside
+      # ---------------------------------------------------------------
+      - name: External health check
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://${{ inputs.fqdn }}${{ inputs.health_check_path }}" \
+            bash tooling/scripts/healthcheck.sh
+
+      - name: Summary
+        shell: bash
+        run: |
+          echo "### Deploy Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Environment: ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Container: ${{ inputs.container_name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: ${{ inputs.image }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- URL: https://${{ inputs.fqdn }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SSH tunnel used: ${{ inputs.use_ssh_tunnel }}" >> "$GITHUB_STEP_SUMMARY"

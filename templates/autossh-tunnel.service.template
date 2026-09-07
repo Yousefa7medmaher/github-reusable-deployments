@@ -1,0 +1,26 @@
+[Unit]
+Description=Persistent SSH tunnel: 127.0.0.1:${LOCAL_PORT} (this host) -> 127.0.0.1:${REMOTE_PORT} on ${REMOTE_HOST}
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Environment="AUTOSSH_GATETIME=0"
+User=${TUNNEL_USER}
+# -N: no remote command, -T: no pty, -L: local port forward
+# ExitOnForwardFailure makes ssh (and therefore autossh) exit if the forward
+# can't be established, so systemd's Restart= kicks in instead of silently
+# running with a dead tunnel.
+ExecStart=/usr/bin/autossh -M 0 -N -T \
+  -o "ExitOnForwardFailure=yes" \
+  -o "ServerAliveInterval=15" \
+  -o "ServerAliveCountMax=3" \
+  -o "StrictHostKeyChecking=yes" \
+  -i /etc/ssh-tunnels/${TUNNEL_NAME}.key \
+  -L 127.0.0.1:${LOCAL_PORT}:127.0.0.1:${REMOTE_PORT} \
+  ${REMOTE_USER}@${REMOTE_HOST} -p ${REMOTE_SSH_PORT}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

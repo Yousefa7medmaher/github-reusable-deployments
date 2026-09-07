@@ -1,0 +1,140 @@
+name: Reusable - Destroy Docker Deployment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      container_name:
+        required: true
+        type: string
+      fqdn:
+        required: true
+        type: string
+      deploy_ssh_host:
+        required: true
+        type: string
+      deploy_ssh_user:
+        required: true
+        type: string
+      deploy_ssh_port:
+        required: false
+        type: string
+        default: "22"
+      use_ssh_tunnel:
+        required: false
+        type: boolean
+        default: false
+      nginx_ssh_host:
+        required: false
+        type: string
+        default: ""
+      nginx_ssh_user:
+        required: false
+        type: string
+        default: ""
+      nginx_ssh_port:
+        required: false
+        type: string
+        default: "22"
+      tooling_repository:
+        required: true
+        type: string
+      tooling_ref:
+        required: false
+        type: string
+        default: "main"
+      runner:
+        required: false
+        type: string
+        default: "ubuntu-latest"
+    secrets:
+      deploy_ssh_private_key:
+        required: true
+      nginx_ssh_private_key:
+        required: false
+
+jobs:
+  destroy:
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.container_name }}
+      cancel-in-progress: false
+    steps:
+      - name: Guard against production
+        shell: bash
+        run: |
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            echo "::error::Destroy is not permitted against the production environment."
+            exit 1
+          fi
+
+      - name: Checkout deploy tooling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tooling_repository }}
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Resolve nginx host
+        id: nginx_host
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.use_ssh_tunnel }}" = "true" ]; then
+            echo "host=${{ inputs.nginx_ssh_host }}" >> "$GITHUB_OUTPUT"
+            echo "user=${{ inputs.nginx_ssh_user }}" >> "$GITHUB_OUTPUT"
+            echo "port=${{ inputs.nginx_ssh_port }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "host=${{ inputs.deploy_ssh_host }}" >> "$GITHUB_OUTPUT"
+            echo "user=${{ inputs.deploy_ssh_user }}" >> "$GITHUB_OUTPUT"
+            echo "port=${{ inputs.deploy_ssh_port }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup SSH (nginx host)
+        uses: ./tooling/.github/actions/setup-ssh
+        with:
+          ssh-private-key: ${{ inputs.use_ssh_tunnel && secrets.nginx_ssh_private_key || secrets.deploy_ssh_private_key }}
+          host: ${{ steps.nginx_host.outputs.host }}
+          port: ${{ steps.nginx_host.outputs.port }}
+
+      - name: Disable nginx vhost
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+            "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
+            "FQDN='${{ inputs.fqdn }}' ACTION='disable' sudo -E bash -s" < tooling/scripts/nginx-vhost.sh
+
+      - name: Stop tunnel (if used)
+        if: ${{ inputs.use_ssh_tunnel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ steps.nginx_host.outputs.port }}" \
+            "${{ steps.nginx_host.outputs.user }}@${{ steps.nginx_host.outputs.host }}" \
+            "sudo systemctl disable --now tunnel-${{ inputs.container_name }}.service || true"
+
+      - name: Setup SSH (docker host)
+        uses: ./tooling/.github/actions/setup-ssh
+        with:
+          ssh-private-key: ${{ secrets.deploy_ssh_private_key }}
+          host: ${{ inputs.deploy_ssh_host }}
+          port: ${{ inputs.deploy_ssh_port }}
+
+      - name: Run destroy.sh on docker host
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -p "${{ inputs.deploy_ssh_port }}" "${{ inputs.deploy_ssh_user }}@${{ inputs.deploy_ssh_host }}" \
+            "CONTAINER_NAME='${{ inputs.container_name }}' bash -s" < tooling/scripts/destroy.sh
+
+      - name: Summary
+        shell: bash
+        run: |
+          echo "### Destroy Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Environment: ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Container: ${{ inputs.container_name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- FQDN disabled: ${{ inputs.fqdn }}" >> "$GITHUB_STEP_SUMMARY"

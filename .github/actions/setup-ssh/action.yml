@@ -1,0 +1,39 @@
+name: "Setup SSH"
+description: >
+  Loads an SSH private key into an ephemeral ssh-agent and pins the host key
+  via ssh-keyscan, so subsequent steps can `ssh`/`scp`/`rsync` without
+  prompting and without disabling host key checking.
+
+inputs:
+  ssh-private-key:
+    description: "PEM-format private key (store as a repo/environment secret)"
+    required: true
+  host:
+    description: "Hostname or IP the key should be scanned for"
+    required: true
+  port:
+    description: "SSH port"
+    required: false
+    default: "22"
+
+runs:
+  using: "composite"
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ~/.ssh
+        chmod 700 ~/.ssh
+
+        eval "$(ssh-agent -s)" > /dev/null
+        echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+        echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+
+        echo "${{ inputs.ssh-private-key }}" | tr -d '\r' > ~/.ssh/deploy_key
+        chmod 600 ~/.ssh/deploy_key
+        ssh-add ~/.ssh/deploy_key
+
+        ssh-keyscan -p "${{ inputs.port }}" -H "${{ inputs.host }}" >> ~/.ssh/known_hosts 2>/dev/null
+        chmod 644 ~/.ssh/known_hosts
+
+        echo "SSH agent ready for ${{ inputs.host }}:${{ inputs.port }}"

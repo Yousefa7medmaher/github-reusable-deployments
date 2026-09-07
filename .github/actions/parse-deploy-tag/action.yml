@@ -1,0 +1,91 @@
+name: "Parse Deploy Tag"
+description: >
+  Parses a tag in the form deploy-<service>.<project>.<env>.<semver>
+  (or destroy-<service>.<project>.<env>.<semver>) into structured outputs.
+  Mirrors the "prepare_variables" pattern used in the reference GitLab pipeline.
+
+inputs:
+  tag:
+    description: "The git tag to parse, e.g. github.ref_name"
+    required: true
+  production_domain:
+    description: "Domain used for the production environment"
+    required: true
+  pre_production_domain:
+    description: "Domain used for all non-production environments"
+    required: true
+  health_check_path:
+    description: "Path appended to the FQDN for uptime checks"
+    required: false
+    default: "/healthz"
+
+outputs:
+  action:
+    description: "deploy or destroy"
+    value: ${{ steps.parse.outputs.action }}
+  service_name:
+    value: ${{ steps.parse.outputs.service_name }}
+  project_name:
+    value: ${{ steps.parse.outputs.project_name }}
+  environment:
+    value: ${{ steps.parse.outputs.environment }}
+  version:
+    value: ${{ steps.parse.outputs.version }}
+  is_production:
+    value: ${{ steps.parse.outputs.is_production }}
+  fqdn:
+    value: ${{ steps.parse.outputs.fqdn }}
+  uptime_check_url:
+    value: ${{ steps.parse.outputs.uptime_check_url }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: parse
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        TAG="${{ inputs.tag }}"
+        PROD_DOMAIN="${{ inputs.production_domain }}"
+        PREPROD_DOMAIN="${{ inputs.pre_production_domain }}"
+        HEALTH_PATH="${{ inputs.health_check_path }}"
+
+        # Expected formats:
+        #   deploy-<service>.<project>.<env>.<semver>
+        #   destroy-<service>.<project>.<env>.<semver>
+        if [[ "$TAG" =~ ^(deploy|destroy)-([a-z0-9-]+)\.([a-z0-9-]+)\.([a-z0-9-]+)\.([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+          ACTION="${BASH_REMATCH[1]}"
+          SERVICE="${BASH_REMATCH[2]}"
+          PROJECT="${BASH_REMATCH[3]}"
+          ENVIRONMENT="${BASH_REMATCH[4]}"
+          VERSION="${BASH_REMATCH[5]}"
+        else
+          echo "::error::Tag '$TAG' does not match required pattern <action>-<service>.<project>.<env>.<semver>"
+          exit 1
+        fi
+
+        IS_PRODUCTION="false"
+        if [ "$ENVIRONMENT" = "production" ]; then
+          IS_PRODUCTION="true"
+          FQDN="${PROJECT}-${SERVICE}.${PROD_DOMAIN}"
+        else
+          FQDN="${PROJECT}-${SERVICE}-${ENVIRONMENT}.${PREPROD_DOMAIN}"
+        fi
+
+        UPTIME_URL="https://${FQDN}${HEALTH_PATH}"
+
+        {
+          echo "action=$ACTION"
+          echo "service_name=$SERVICE"
+          echo "project_name=$PROJECT"
+          echo "environment=$ENVIRONMENT"
+          echo "version=$VERSION"
+          echo "is_production=$IS_PRODUCTION"
+          echo "fqdn=$FQDN"
+          echo "uptime_check_url=$UPTIME_URL"
+        } >> "$GITHUB_OUTPUT"
+
+        echo "Parsed tag '$TAG':"
+        echo "  action=$ACTION service=$SERVICE project=$PROJECT env=$ENVIRONMENT version=$VERSION"
+        echo "  fqdn=$FQDN"
