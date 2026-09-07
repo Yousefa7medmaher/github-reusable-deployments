@@ -118,6 +118,8 @@ jobs:
   deploy:
     runs-on: ${{ inputs.runner }}
     environment: ${{ inputs.environment }}
+    env:
+      APP_ENV_FILE_CONTENT: ${{ secrets.app_env_file }}
     concurrency:
       group: deploy-${{ inputs.container_name }}
       cancel-in-progress: false
@@ -159,13 +161,13 @@ jobs:
           port: ${{ inputs.deploy_ssh_port }}
 
       - name: Ship runtime env file (optional)
-        if: ${{ secrets.app_env_file != '' }}
+        if: ${{ env.APP_ENV_FILE_CONTENT != '' }}
         shell: bash
         run: |
           set -euo pipefail
           ssh -p "${{ inputs.deploy_ssh_port }}" "${{ inputs.deploy_ssh_user }}@${{ inputs.deploy_ssh_host }}" \
             "mkdir -p /opt/app-env"
-          printf '%s' "${{ secrets.app_env_file }}" | \
+          printf '%s' "$APP_ENV_FILE_CONTENT" | \
             ssh -p "${{ inputs.deploy_ssh_port }}" "${{ inputs.deploy_ssh_user }}@${{ inputs.deploy_ssh_host }}" \
             "umask 077 && cat > /opt/app-env/${{ inputs.container_name }}.env"
 
@@ -174,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           ENV_FILE_ARG=""
-          if [ -n "${{ secrets.app_env_file }}" ]; then
+          if [ -n "$APP_ENV_FILE_CONTENT" ]; then
             ENV_FILE_ARG="ENV_FILE=/opt/app-env/${{ inputs.container_name }}.env"
           fi
 
