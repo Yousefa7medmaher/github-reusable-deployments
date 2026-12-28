@@ -1,4 +1,4 @@
-# reusable-deploy-workflows
+<p align="center"><img src="./.github/assets/header.svg" width="100%" alt="Reusable deployments. Push a tag, and these workflows build the image, deploy it over SSH and route the domain through nginx."/></p>
 
 Reusable GitHub Actions workflows for building Docker images and deploying
 them over SSH, with configurable registries, environments, domain/subdomain
@@ -12,7 +12,7 @@ deployment logic instead of copy-pasting YAML.
 
 **Start here → [`docs/README.md`](./docs/README.md)**
 
-## Repository layout
+## <img src="./.github/assets/icon-structure.svg" width="30" align="top" alt=""/> Repository layout
 
 ```
 .github/
@@ -29,7 +29,7 @@ examples/                  # copy-paste starting points for a consuming app repo
 docs/                      # full documentation (read docs/README.md first)
 ```
 
-## Quick start (as a consuming application repo)
+## <img src="./.github/assets/icon-install.svg" width="30" align="top" alt=""/> Quick start (as a consuming application repo)
 
 1. Fork/copy this repo, or use it as-is if `YOUR_ORG/reusable-deploy-workflows`
    already exists in your org.
@@ -41,13 +41,13 @@ docs/                      # full documentation (read docs/README.md first)
    secrets/variables.
 4. Push a tag: `git tag deploy-webapp.myproject.testing.1.0.0 && git push --tags`.
 
-## Requirements on target hosts
+## <img src="./.github/assets/icon-install.svg" width="30" align="top" alt=""/> Requirements on target hosts
 
 - Docker host: Docker Engine, `curl` (for the local health check in
   `deploy.sh`).
 - Nginx/edge host: `nginx`, `envsubst` (part of `gettext-base`/`gettext`),
   and `autossh` + `systemd` if using the SSH-tunnel topology.
 
-## License
+## <img src="./.github/assets/icon-license.svg" width="30" align="top" alt=""/> License
 
 Add your organization's license of choice here.
